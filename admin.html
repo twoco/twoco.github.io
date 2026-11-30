@@ -60,6 +60,7 @@
         .commandes { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin: 18px 0 12px; }
         .choix-mesure { font: inherit; font-size: 0.9rem; font-weight: 600; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 10px; background: white; }
         .tuiles-titre { margin: 0 0 10px; font-size: 0.85rem; color: #64748b; }
+        .segments-tuiles { margin: 0 0 12px; }
         .segments { display: inline-flex; flex-wrap: wrap; background: #f1f5f9; border-radius: 10px; padding: 3px; }
         .segments button { padding: 7px 12px; font-size: 0.85rem; background: transparent; color: #334155; border-radius: 8px; }
         .segments button.actif { background: white; color: var(--dark); box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
@@ -178,7 +179,14 @@
                     <h2>Statistiques</h2>
                     <button type="button" class="btn-d petit admin-seul" id="remise-zero">Remettre à zéro</button>
                 </div>
-                <p class="tuiles-titre">7 derniers jours</p>
+                <div class="segments segments-tuiles" id="choix-tuiles" aria-label="Période des chiffres">
+                    <button type="button" data-tuiles="1h">1 h</button>
+                    <button type="button" data-tuiles="24h">24 h</button>
+                    <button type="button" data-tuiles="7">7 jours</button>
+                    <button type="button" data-tuiles="30">30 jours</button>
+                    <button type="button" data-tuiles="90">90 jours</button>
+                    <button type="button" class="actif" data-tuiles="total">Total</button>
+                </div>
                 <div class="tuiles" id="tuiles"><p class="vide">Chargement...</p></div>
                 <div class="commandes">
                     <select id="choix-mesure" class="choix-mesure" aria-label="Que mesurer">
@@ -721,12 +729,43 @@
             }
             parJour = {};
             data.forEach(r => { (parJour[r.jour] = parJour[r.jour] || {})[r.type] = Number(r.total); });
-            $('tuiles').innerHTML = Object.keys(NOMS).map(type =>
-                `<div class="tuile"><div class="val">${somme(type, 7)}</div><div class="lib">${NOMS[type]}</div></div>`).join('');
+            // Totaux depuis le début (ou depuis la dernière remise à zéro)
+            const tot = await db.rpc('stats_totaux');
+            totaux = {};
+            if (tot.error) console.error(tot.error);
+            else (tot.data || []).forEach(r => { totaux[r.type] = (totaux[r.type] || 0) + Number(r.total); });
             detail = null;   // le détail sera relu (ex. après une remise à zéro)
+            afficherTuiles();
             dessinerGraphique();
-            chargerDetail().then(dessinerGraphique);
+            chargerDetail().then(() => { afficherTuiles(); dessinerGraphique(); });
         }
+
+        // Chiffres en haut des statistiques : total (par défaut), ou 1 h, 24 h, 7, 30, 90 derniers jours
+        let periodeTuiles = 'total', totaux = {};
+        function valeurTuile(type) {
+            if (periodeTuiles === 'total') {
+                // stats_totaux, ou à défaut la somme des 90 derniers jours (la plus grande des deux)
+                const jours = Object.values(parJour).reduce((n, j) => n + (j[type] || 0), 0);
+                return Math.max(totaux[type] || 0, jours);
+            }
+            if (periodeTuiles === '1h' || periodeTuiles === '24h') {
+                if (!detail) return '…';
+                const depuis = Date.now() - (periodeTuiles === '1h' ? 1 : 24) * 3600000;
+                return detail.filter(e => e.type === type && e.t.getTime() >= depuis).length;
+            }
+            return somme(type, Number(periodeTuiles));
+        }
+        function afficherTuiles() {
+            $('tuiles').innerHTML = Object.keys(NOMS).map(type =>
+                `<div class="tuile"><div class="val">${valeurTuile(type)}</div><div class="lib">${NOMS[type]}</div></div>`).join('');
+        }
+        $('choix-tuiles').addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-tuiles]');
+            if (!btn) return;
+            periodeTuiles = btn.dataset.tuiles;
+            $('choix-tuiles').querySelectorAll('button').forEach(b => b.classList.toggle('actif', b === btn));
+            afficherTuiles();
+        });
 
         // Vues fines (minute, heure, heures de la journée) : les événements des 30 derniers jours sont lus
         // directement dans la table « evenements » (lecture permise à l'admin et à l'associé), par paquets de 1000.
